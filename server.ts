@@ -37,9 +37,10 @@ import { accountCli, authSchema, ensureDeviceId, HEAD, inviteCli, newDeviceId, s
 import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from './auth'
 
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
-// only when a phone or laptop built for the previous protocol can no longer talk to this relay.
-export const VERSION = '0.3.1'
-export const PROTOCOL = 2
+// when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
+// still talk to the relay; the number lets the app gate new features (for example terminal menus).
+export const VERSION = '0.4.0'
+export const PROTOCOL = 3
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
@@ -47,8 +48,8 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result'])
-const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen'])
+const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys'])
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
 const UNDELIVERED_TTL = 7 * 24 * 3600 * 1000

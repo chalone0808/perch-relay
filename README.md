@@ -316,7 +316,7 @@ perch relay on http://127.0.0.1:8787/, sign-in: password
 `GET /v1/version` is public and needs no auth:
 
 ```json
-{ "name": "perch-relay", "version": "0.2.0", "protocol": 1 }
+{ "name": "perch-relay", "version": "0.4.0", "protocol": 3 }
 ```
 
 `version` is the release; `protocol` is the wire contract. A phone or laptop

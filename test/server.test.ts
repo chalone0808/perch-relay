@@ -715,3 +715,34 @@ test('a phone can ask a laptop to update and gets the result', async () => {
   expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['u2', 'update_result']])
   server.stop(true)
 })
+
+test('terminal menu messages route in the right direction and never push', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(phone, { after: 0, push_token: 'a'.repeat(64) })
+
+  const open = { id: 't1', type: 'terminal', machine: 'mac', session_id: 's1', body: { action: 'open' } }
+  const keys = { id: 't2', type: 'keys', machine: 'mac', session_id: 's1', body: { keys: ['down', 'enter'] } }
+  const forged = { id: 't3', type: 'terminal_screen', machine: 'mac', session_id: 's1', body: {} }
+  let r = await sync(phone, { after: 0, outbox: [open, keys, forged] })
+  expect(r.acked).toEqual(['t1', 't2']) // a phone may not send the laptop's screen type
+  r = await sync(mac, { after: 0 })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['t1', 'terminal'], ['t2', 'keys']])
+
+  const screen = {
+    id: 't4', type: 'terminal_screen', session_id: 's1', notify: true,
+    body: { ref: 't1', lines: [{ text: 'Rewind', highlight: false }] },
+  }
+  r = await sync(mac, { after: r.cursor, outbox: [screen] })
+  expect(r.acked).toEqual(['t4'])
+  r = await sync(phone, { after: 0 })
+  expect(r.inbox.map((m: any) => m.id)).toContain('t4')
+  expect(calls).toEqual([]) // terminal screens are transient; no push, no preview
+  server.stop(true)
+})
