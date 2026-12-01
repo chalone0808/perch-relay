@@ -17,7 +17,7 @@
 //     laptops only; phones sign in (auth.ts). device_id appears for protocol 2+ clients.
 //   POST /v1/sync  Authorization: Bearer <token>
 //     body { after, cursor_token?, protocol?, outbox: Msg[], wait, pubkey }
-//       → { acked, inbox: Msg[], cursor, cursor_token?, device_id?, machines? | phones? }
+//       → { acked, inbox: Msg[], cursor, cursor_token?, device_id?, relay_protocol?, machines? | phones? }
 //     bodies are end-to-end encrypted (client/e2e.ts); machines/phones carry the peers' public keys
 //     machines push up-messages and receive down-messages addressed to them;
 //     phones push down-messages (each with `machine` and, when known, `machine_id`) and receive
@@ -39,8 +39,8 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
-export const VERSION = '0.4.0'
-export const PROTOCOL = 3
+export const VERSION = '0.4.1'
+export const PROTOCOL = 4
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
@@ -48,7 +48,7 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen', 'turn'])
 const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys'])
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
@@ -498,6 +498,9 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
         const cursor = inbox.length ? inbox[inbox.length - 1].seq! : start
         if (inbox.length && cursor > servedBefore) db.run('update devices set served = ? where id = ?', [cursor, dev.id])
         const res: any = { acked, inbox, cursor }
+        // A protocol-6 laptop learns that `turn` will be accepted. Gated so old clients and the
+        // frozen compatibility fixture keep their exact response shape.
+        if (Number(body.protocol) >= 6) res.relay_protocol = PROTOCOL
         if (modern) {
           res.device_id = device
           res.cursor_token = cursorToken(relay, device, cursor)

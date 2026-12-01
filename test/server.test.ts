@@ -746,3 +746,35 @@ test('terminal menu messages route in the right direction and never push', async
   expect(calls).toEqual([]) // terminal screens are transient; no push, no preview
   server.stop(true)
 })
+
+test('turn is a laptop-only up message and the relay advertises the capability', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(phone, { after: 0, push_token: 'a'.repeat(64) })
+
+  // A phone cannot forge a turn.
+  const forged = { id: 'r0', type: 'turn', machine: 'mac', session_id: 's1', body: { working: true } }
+  let r = await sync(phone, { after: 0, outbox: [forged] })
+  expect(r.acked).toEqual([])
+
+  // A protocol-6 laptop learns that the relay accepts turn; an older one does not see the field.
+  r = await sync(mac, { after: 0, protocol: 6, outbox: [] })
+  expect(r.relay_protocol).toBe(PROTOCOL)
+  r = await sync(mac, { after: 0, protocol: 5, outbox: [] })
+  expect(r.relay_protocol).toBeUndefined()
+
+  // A laptop may send it; it is stored and delivered to the phone, never pushed.
+  const turn = { id: 'r1', type: 'turn', session_id: 's1', body: { working: true } }
+  r = await sync(mac, { after: 0, protocol: 6, outbox: [turn] })
+  expect(r.acked).toEqual(['r1'])
+  r = await sync(phone, { after: 0 })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toContainEqual(['r1', 'turn'])
+  expect(calls).toEqual([])
+  server.stop(true)
+})

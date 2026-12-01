@@ -316,7 +316,7 @@ perch relay on http://127.0.0.1:8787/, sign-in: password
 `GET /v1/version` is public and needs no auth:
 
 ```json
-{ "name": "perch-relay", "version": "0.4.0", "protocol": 3 }
+{ "name": "perch-relay", "version": "0.4.1", "protocol": 4 }
 ```
 
 `version` is the release; `protocol` is the wire contract. A phone or laptop
@@ -325,6 +325,9 @@ updating. Laptops also send their own `version` and `protocol` in `/v1/sync`;
 the relay stores the last valid values and returns them with each machine in the
 phone's sync response, so the app can flag a computer that needs `perch update`.
 Older clients that send neither keep working and simply have no version shown.
+A laptop that reports protocol 6 or newer also receives `relay_protocol` in its sync response;
+it uses that to know the relay accepts the live `turn` signal. Older clients see the same
+response as before.
 
 ## Push (optional, advanced)
 
