@@ -39,12 +39,15 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
-export const VERSION = '0.4.1'
+export const VERSION = '0.4.2'
 export const PROTOCOL = 4
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
   notify?: boolean; snapshot?: boolean; to?: string[]
+  /// Set on agent_reply messages written between tool calls, so phones can silence just those
+  /// pushes without losing the turn's final reply.
+  partial?: boolean
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
@@ -260,7 +263,9 @@ export function pairCode(db: Database, owner?: string) {
 
 /// The notification is metadata-only: bodies are end-to-end encrypted, so the relay can say what
 /// kind of event happened and which session, but never what it says.
-const PUSH_TYPES = new Set(['needs_attention', 'agent_reply', 'task_note', 'compact', 'delivery_failed'])
+const PUSH_TYPES = new Set([
+  'needs_attention', 'agent_reply', 'agent_reply_partial', 'task_note', 'compact', 'delivery_failed',
+])
 
 export function pushPayload(m: Msg) {
   if (m.snapshot) return null // replayed state for a new phone, not a new event
@@ -324,7 +329,11 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
       `select id, push_token, push_off, pubkey from devices where kind = 'phone' and not revoked and tenant_id = ? and push_token is not null`,
     ).all(tenant) as { id: number; push_token: string; push_off: string; pubkey: string | null }[]
     for (const t of tokens) {
-      if ((JSON.parse(t.push_off || '[]') as string[]).includes(m.type)) continue // switched off on that phone
+      const off = JSON.parse(t.push_off || '[]') as string[]
+      if (off.includes(m.type)) continue // switched off on that phone
+      // The between-tool replies of a turn share agent_reply's type; their own switch silences
+      // just them while the turn's final reply still notifies.
+      if (m.type === 'agent_reply' && m.partial === true && off.includes('agent_reply_partial')) continue
       void push(t.push_token, withPreview(payload, m, t.pubkey)).then((r) => {
         if (r.status !== 200) console.error(`apns ${m.type} -> phone ${t.id}: ${r.status} ${r.reason ?? ''}`)
         // The phone reinstalled or revoked push access: stop trying this token.

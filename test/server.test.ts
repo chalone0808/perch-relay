@@ -221,6 +221,16 @@ test('APNs pushes are metadata-only and respect the notify flag', async () => {
   expect(calls.slice(4).map((c) => c.payload.type)).toEqual(['agent_reply'])
   calls.splice(3)
 
+  // Intermediate replies have their own switch: it skips only the partial agent replies.
+  await sync(phone, { after: 0, push_off: ['agent_reply_partial'] })
+  await sync(mac, { outbox: [
+    { id: 'p7', type: 'agent_reply', session_id: 's2', body: { text: 'mid', partial: true }, partial: true, notify: true },
+    { id: 'p8', type: 'agent_reply', session_id: 's1', body: { text: 'done' }, notify: true },
+  ] })
+  expect(calls.slice(3).map((c) => c.payload.session_id)).toEqual(['s1'])
+  calls.splice(3)
+  await sync(phone, { after: 0, push_off: [] })
+
   // A sealed preview reaches the phone it was sealed for, marked for the notification extension.
   const phoneKey = 'P'.repeat(43)
   const keyed = await pair('phone', 'keyed', undefined, phoneKey)
