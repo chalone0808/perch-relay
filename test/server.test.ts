@@ -73,6 +73,45 @@ test('laptops report version and protocol to their phones', async () => {
   server.stop(true)
 })
 
+test('phones advertise prompt-echo dedupe; only protocol-7 machines see it', async () => {
+  const { db, server, pair, sync } = setup()
+  const K1 = 'A'.repeat(43), K2 = 'B'.repeat(43), K3 = 'C'.repeat(43)
+  const mac = await pair('machine', 'mac')
+  const old = await pair('machine', 'old')
+  const native = await pair('phone', 'native', undefined, K1)
+  const frozen = await pair('phone', 'frozen', undefined, K2)
+  const bool = await pair('phone', 'bool', undefined, K3)
+  const flag = (name: string) => (db.query('select phone_echo from devices where name = ?').get(name) as any).phone_echo
+
+  // Only the number 1 or boolean true advertises; strings and other numbers are ignored.
+  await sync(native, { after: 0, phone_echo: '1' })
+  await sync(native, { after: 0, phone_echo: 2 })
+  expect(flag('native')).toBe(0)
+  await sync(native, { after: 0, phone_echo: 1 })
+  await sync(bool, { after: 0, phone_echo: true })
+  expect(flag('native')).toBe(1)
+  expect(flag('bool')).toBe(1)
+  // Once advertised, a sync that omits the field keeps it (the row is left as is).
+  await sync(native, { after: 0 })
+  expect(flag('native')).toBe(1)
+
+  // A machine cannot set the flag: it describes a phone's own reading of the echo.
+  await sync(mac, { after: 0, protocol: 2, phone_echo: 1 })
+  expect(flag('mac')).toBe(0)
+
+  // Modern machines see the flag; a phone that never advertised shows 0.
+  const modern = (await sync(mac, { after: 0, protocol: 7 })).phones as any[]
+  expect(modern.find((p) => p.name === 'native').phone_echo).toBe(1)
+  expect(modern.find((p) => p.name === 'bool').phone_echo).toBe(1)
+  expect(modern.find((p) => p.name === 'frozen').phone_echo).toBe(0)
+
+  // An older machine sees exactly the old shape: no phone_echo key at all.
+  const legacy = (await sync(old, { after: 0, protocol: 6 })).phones as any[]
+  expect(legacy.length).toBe(3)
+  expect(legacy.every((p) => !('phone_echo' in p))).toBe(true)
+  server.stop(true)
+})
+
 test('the relay tenant comes from its owner and a per-relay salt', () => {
   const db = open(':memory:', { owner: 'Owner@Example.com', salt: SALT })
   expect(relayTenant(db)).toBe(tenantFor('owner@example.com', SALT))

@@ -39,7 +39,7 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
-export const VERSION = '0.4.2'
+export const VERSION = '0.4.3'
 export const PROTOCOL = 4
 
 type Msg = {
@@ -172,6 +172,9 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'protocol'`).get()) db.exec('alter table devices add column protocol integer')
   // The laptop's latest check of its own update source: { available, latest, checked }.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'client_update'`).get()) db.exec('alter table devices add column client_update text')
+  // A phone that can drop the laptop's echo of its own prompt advertises it. The laptop echoes
+  // only to those phones, so an older app that cannot open the echo shows no second bubble.
+  if (!db.query(`select 1 from pragma_table_info('devices') where name = 'phone_echo'`).get()) db.exec('alter table devices add column phone_echo integer not null default 0')
   if (!db.query(`select 1 from pragma_table_info('messages') where name = 'created'`).get()) {
     db.exec('alter table messages add column created integer')
     db.run('update messages set created = ?', [Date.now()])
@@ -428,6 +431,10 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
           if (next !== dev.push_mute) db.run('update devices set push_mute = ? where id = ?', [next, dev.id])
         }
         if ((body.e2e === 1 || body.e2e === 2) && body.e2e !== dev.e2e) db.run('update devices set e2e = ? where id = ?', [body.e2e, dev.id])
+        // Phones that dedupe the laptop's prompt echo say so; anything else leaves the row alone.
+        // Machines cannot set it: the flag describes the phone's own reading of the echo.
+        if (dev.kind === 'phone' && (body.phone_echo === 1 || body.phone_echo === true) && dev.phone_echo !== 1)
+          db.run('update devices set phone_echo = 1 where id = ?', [dev.id])
         // A laptop's version is informational; its protocol is what the app compares. Keep the last
         // valid values when an older client omits them or sends something malformed.
         if (dev.kind === 'machine') {
@@ -554,10 +561,13 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
               return out
             })
         } else {
-          res.phones = (db.query(`select name, pubkey, e2e, device_id from devices where kind = 'phone' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
+          res.phones = (db.query(`select name, pubkey, e2e, device_id, phone_echo from devices where kind = 'phone' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
             .map((p) => {
               const out: any = format(p)
               if (!modern) delete out.device_id
+              // The flag appears only to protocol-7 clients, which gate the echo on it: older
+              // clients and the frozen compatibility fixture keep their exact response shape.
+              if (!(Number(body.protocol) >= 7)) delete out.phone_echo
               return out
             })
         }
