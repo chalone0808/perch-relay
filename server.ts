@@ -48,6 +48,9 @@ type Msg = {
   /// Set on agent_reply messages written between tool calls, so phones can silence just those
   /// pushes without losing the turn's final reply.
   partial?: boolean
+  /// Per-phone opaque session tags; the relay compares the one for a recipient with that
+  /// phone's muted list without learning which session it stands for.
+  push_tags?: Record<string, string>
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
@@ -146,6 +149,7 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_token'`).get()) db.exec('alter table devices add column push_token text')
   // JSON list of message types the phone switched off in its notification settings.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_off'`).get()) db.exec(`alter table devices add column push_off text not null default '[]'`)
+  if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_mute'`).get()) db.exec(`alter table devices add column push_mute text not null default '[]'`)
   // A machine's advertised direct endpoint, as JSON { port, addrs }.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'direct'`).get()) db.exec('alter table devices add column direct text')
   // Pre-tenant relays get an empty column first; the migration below fills it with the owner tenant.
@@ -326,11 +330,16 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
     const payload = pushPayload(m)
     if (!payload) return
     const tokens = db.query(
-      `select id, push_token, push_off, pubkey from devices where kind = 'phone' and not revoked and tenant_id = ? and push_token is not null`,
-    ).all(tenant) as { id: number; push_token: string; push_off: string; pubkey: string | null }[]
+      `select id, push_token, push_off, push_mute, pubkey from devices where kind = 'phone' and not revoked and tenant_id = ? and push_token is not null`,
+    ).all(tenant) as {
+      id: number; push_token: string; push_off: string; push_mute: string; pubkey: string | null
+    }[]
     for (const t of tokens) {
       const off = JSON.parse(t.push_off || '[]') as string[]
       if (off.includes(m.type)) continue // switched off on that phone
+      // The tag belongs to this phone alone; another phone's mute list cannot match it.
+      const tag = t.pubkey ? m.push_tags?.[t.pubkey] : undefined
+      if (typeof tag === 'string' && (JSON.parse(t.push_mute || '[]') as string[]).includes(tag)) continue
       // The between-tool replies of a turn share agent_reply's type; their own switch silences
       // just them while the turn's final reply still notifies.
       if (m.type === 'agent_reply' && m.partial === true && off.includes('agent_reply_partial')) continue
@@ -409,6 +418,14 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
         if (dev.kind === 'phone' && Array.isArray(body.push_off)) {
           const off = JSON.stringify([...new Set(body.push_off.filter((t: unknown) => typeof t === 'string' && PUSH_TYPES.has(t)))].sort())
           if (off !== dev.push_off) db.run('update devices set push_off = ? where id = ?', [off, dev.id])
+        }
+        if (dev.kind === 'phone' && Array.isArray(body.push_mute)) {
+          // Opaque per-session tags: only shape and count are checkable here.
+          const muted = body.push_mute
+            .filter((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(t))
+            .slice(0, 500)
+          const next = JSON.stringify([...new Set<string>(muted)].sort())
+          if (next !== dev.push_mute) db.run('update devices set push_mute = ? where id = ?', [next, dev.id])
         }
         if ((body.e2e === 1 || body.e2e === 2) && body.e2e !== dev.e2e) db.run('update devices set e2e = ? where id = ?', [body.e2e, dev.id])
         // A laptop's version is informational; its protocol is what the app compares. Keep the last

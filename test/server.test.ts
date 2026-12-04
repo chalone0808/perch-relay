@@ -788,3 +788,37 @@ test('turn is a laptop-only up message and the relay advertises the capability',
   expect(calls).toEqual([])
   server.stop(true)
 })
+
+test('per-session push tags mute only the phone that uploaded them', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { db, server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const mutedKey = 'M'.repeat(43)
+  const otherKey = 'O'.repeat(43)
+  const muted = await pair('phone', 'muted', undefined, mutedKey)
+  const other = await pair('phone', 'other', undefined, otherKey)
+  const mutedTag = 'A'.repeat(22)
+  const otherTag = 'B'.repeat(22)
+  const liveTag = 'C'.repeat(22)
+  await sync(muted, { after: 0, push_token: 'a'.repeat(64), push_mute: [mutedTag] })
+  await sync(other, { after: 0, push_token: 'b'.repeat(64) })
+  expect((db.query('select push_mute from devices where name = ?').get('muted') as any).push_mute)
+    .toBe(JSON.stringify([mutedTag]))
+
+  await sync(mac, { outbox: [
+    { id: 'm1', type: 'agent_reply', session_id: 's1', body: { text: 'muted' }, notify: true,
+      push_tags: { [mutedKey]: mutedTag, [otherKey]: otherTag } },
+    { id: 'm2', type: 'agent_reply', session_id: 's2', body: { text: 'normal' }, notify: true,
+      push_tags: { [mutedKey]: liveTag, [otherKey]: otherTag } },
+  ] })
+
+  const byToken = (token: string) =>
+    calls.filter((c) => c.token === token).map((c) => c.payload.session_id)
+  expect(byToken('a'.repeat(64))).toEqual(['s2']) // its s1 tag is muted
+  expect(byToken('b'.repeat(64))).toEqual(['s1', 's2']) // another phone's mute list doesn't apply
+  server.stop(true)
+})
