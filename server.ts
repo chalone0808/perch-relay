@@ -39,8 +39,8 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
-export const VERSION = '0.4.3'
-export const PROTOCOL = 4
+export const VERSION = '0.4.4'
+export const PROTOCOL = 5
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
@@ -54,8 +54,8 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen', 'turn'])
-const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
+const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys', 'start_session', 'end_session', 'get_start_config', 'set_start_config'])
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
 const UNDELIVERED_TTL = 7 * 24 * 3600 * 1000
@@ -85,6 +85,24 @@ export function directHint(v: unknown): { port: number; addrs: DirectAddr[] } | 
     if (addrs.length === 8) break
   }
   return addrs.length ? { port, addrs } : null
+}
+
+const START_AGENTS = new Set(['claude', 'codex', 'agy'])
+export type StartCapability = { enabled: true; agents: string[]; default_label?: string }
+/// A machine's remote-start advertisement. Paths are not included: the phone fetches the full
+/// config through an encrypted message when the user edits or previews it.
+export function startCapability(v: unknown): StartCapability | null {
+  if (!v || typeof v !== 'object') return null
+  const agents = [...new Set(
+    (Array.isArray((v as any).agents) ? (v as any).agents : [])
+      .filter((a: unknown): a is string => typeof a === 'string' && START_AGENTS.has(a))
+  )].slice(0, START_AGENTS.size)
+  if ((v as any).enabled !== true || !agents.length) return null
+  const rawLabel = (v as any).default_label
+  const default_label = typeof rawLabel === 'string' && /^[A-Za-z0-9._ -]{1,64}$/.test(rawLabel)
+    ? rawLabel
+    : undefined
+  return { enabled: true, agents, ...(default_label ? { default_label } : {}) }
 }
 
 /// The pre-salt derivation, kept only to migrate relays created before the per-relay salt.
@@ -152,6 +170,8 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_mute'`).get()) db.exec(`alter table devices add column push_mute text not null default '[]'`)
   // A machine's advertised direct endpoint, as JSON { port, addrs }.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'direct'`).get()) db.exec('alter table devices add column direct text')
+  // A machine's remote-start capability, as JSON { enabled, agents, default_label? }.
+  if (!db.query(`select 1 from pragma_table_info('devices') where name = 'session_start'`).get()) db.exec('alter table devices add column session_start text')
   // Pre-tenant relays get an empty column first; the migration below fills it with the owner tenant.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'tenant_id'`).get()) db.exec("alter table devices add column tenant_id text not null default ''")
   if (!db.query(`select 1 from pragma_table_info('codes') where name = 'tenant_id'`).get()) db.exec("alter table codes add column tenant_id text not null default ''")
@@ -457,6 +477,11 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
           const json = hint ? JSON.stringify(hint) : null
           if (json !== dev.direct) db.run('update devices set direct = ? where id = ?', [json, dev.id])
         }
+        if (dev.kind === 'machine' && body.session_start !== undefined) {
+          const cap = startCapability(body.session_start)
+          const json = cap ? JSON.stringify(cap) : null
+          if (json !== dev.session_start) db.run('update devices set session_start = ? where id = ?', [json, dev.id])
+        }
 
         const tenant = dev.tenant_id || relayTenant(db)
         const device = ensureDeviceId(db, dev)
@@ -541,17 +566,20 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
         // `e2e` appears only for devices that read the newer format, so older peers see no change.
         const format = ({ e2e, ...d }: any) => (e2e >= 2 ? { ...d, e2e } : d)
         if (dev.kind === 'phone') {
-          res.machines = (db.query(`select name, last_seen, pubkey, direct, e2e, version, protocol, device_id, client_update from devices where kind = 'machine' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
+          res.machines = (db.query(`select name, last_seen, pubkey, direct, e2e, version, protocol, device_id, client_update, session_start from devices where kind = 'machine' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
             .map((m) => {
               // A corrupt stored hint or update check must not break every phone sync.
               let direct = null
               try { direct = m.direct ? JSON.parse(m.direct) : null } catch {}
               let update = null
               try { update = m.client_update ? JSON.parse(m.client_update) : null } catch {}
-              const { client_update, ...rest } = m
+              const { client_update, session_start: storedStart, ...rest } = m
               // Version/update fields appear only once the laptop reported them, so older peers
               // and frozen compatibility fixtures see the same payload as before.
               const out: any = format({ ...rest, direct, ...(update ? { update } : {}) })
+              let start = null
+              try { start = storedStart ? JSON.parse(storedStart) : null } catch {}
+              if (start && Number(m.protocol) >= 8) out.session_start = start
               if (m.version == null) delete out.version
               if (m.protocol == null) delete out.protocol
               if (!modern) {

@@ -73,6 +73,30 @@ test('laptops report version and protocol to their phones', async () => {
   server.stop(true)
 })
 
+test('remote session start capability and control messages round-trip', async () => {
+  const { server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(mac, {
+    after: 0,
+    protocol: 8,
+    session_start: { enabled: true, agents: ['claude', 'codex', 'agy'], default_label: 'code' },
+  })
+  let r = await sync(phone, { after: 0, protocol: 2 })
+  expect(r.machines[0].session_start).toEqual({
+    enabled: true, agents: ['claude', 'codex', 'agy'], default_label: 'code',
+  })
+
+  const start = { id: 'st1', type: 'start_session', machine: 'mac', body: { ref: 'r1', agent: 'claude', name: 'demo' } }
+  expect((await sync(phone, { after: r.cursor, outbox: [start] })).acked).toEqual(['st1'])
+  expect((await sync(mac, { after: 0 })).inbox.map((m: any) => m.id)).toEqual(['st1'])
+
+  const result = { id: 'sr1', type: 'start_session_result', session_id: 's1', body: { ref: 'r1', ok: true, session_id: 's1' } }
+  await sync(mac, { after: 0, outbox: [result] })
+  expect((await sync(phone, { after: r.cursor })).inbox.map((m: any) => m.id)).toContain('sr1')
+  server.stop(true)
+})
+
 test('phones advertise prompt-echo dedupe; only protocol-7 machines see it', async () => {
   const { db, server, pair, sync } = setup()
   const K1 = 'A'.repeat(43), K2 = 'B'.repeat(43), K3 = 'C'.repeat(43)
