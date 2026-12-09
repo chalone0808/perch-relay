@@ -168,6 +168,9 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
   // JSON list of message types the phone switched off in its notification settings.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_off'`).get()) db.exec(`alter table devices add column push_off text not null default '[]'`)
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_mute'`).get()) db.exec(`alter table devices add column push_mute text not null default '[]'`)
+  // JSON list of per-session tags whose chats show intermediate replies; null means "not sent"
+  // (an older phone), so partial pushes keep their previous behavior.
+  if (!db.query(`select 1 from pragma_table_info('devices') where name = 'push_allow_partial'`).get()) db.exec('alter table devices add column push_allow_partial text')
   // A machine's advertised direct endpoint, as JSON { port, addrs }.
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'direct'`).get()) db.exec('alter table devices add column direct text')
   // A machine's remote-start capability, as JSON { enabled, agents, default_label? }.
@@ -353,9 +356,10 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
     const payload = pushPayload(m)
     if (!payload) return
     const tokens = db.query(
-      `select id, push_token, push_off, push_mute, pubkey from devices where kind = 'phone' and not revoked and tenant_id = ? and push_token is not null`,
+      `select id, push_token, push_off, push_mute, push_allow_partial, pubkey from devices where kind = 'phone' and not revoked and tenant_id = ? and push_token is not null`,
     ).all(tenant) as {
-      id: number; push_token: string; push_off: string; push_mute: string; pubkey: string | null
+      id: number; push_token: string; push_off: string; push_mute: string
+      push_allow_partial: string | null; pubkey: string | null
     }[]
     for (const t of tokens) {
       const off = JSON.parse(t.push_off || '[]') as string[]
@@ -365,7 +369,15 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
       if (typeof tag === 'string' && (JSON.parse(t.push_mute || '[]') as string[]).includes(tag)) continue
       // The between-tool replies of a turn share agent_reply's type; their own switch silences
       // just them while the turn's final reply still notifies.
-      if (m.type === 'agent_reply' && m.partial === true && off.includes('agent_reply_partial')) continue
+      if (m.type === 'agent_reply' && m.partial === true) {
+        if (off.includes('agent_reply_partial')) continue
+        // Chats hiding intermediate replies do not push them, even though the phone's switch keeps
+        // its stored value. An absent list means the phone has not reported yet.
+        if (t.push_allow_partial != null) {
+          const allow = JSON.parse(t.push_allow_partial) as string[]
+          if (typeof tag !== 'string' || !allow.includes(tag)) continue
+        }
+      }
       void push(t.push_token, withPreview(payload, m, t.pubkey)).then((r) => {
         if (r.status !== 200) console.error(`apns ${m.type} -> phone ${t.id}: ${r.status} ${r.reason ?? ''}`)
         // The phone reinstalled or revoked push access: stop trying this token.
@@ -441,6 +453,14 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
         if (dev.kind === 'phone' && Array.isArray(body.push_off)) {
           const off = JSON.stringify([...new Set(body.push_off.filter((t: unknown) => typeof t === 'string' && PUSH_TYPES.has(t)))].sort())
           if (off !== dev.push_off) db.run('update devices set push_off = ? where id = ?', [off, dev.id])
+        }
+        if (dev.kind === 'phone' && Array.isArray(body.push_allow_partial)) {
+          // The per-chat tags whose intermediate replies should notify; [] allows none.
+          const allowed = body.push_allow_partial
+            .filter((t: unknown) => typeof t === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(t))
+            .slice(0, 500)
+          const next = JSON.stringify([...new Set<string>(allowed)].sort())
+          if (next !== dev.push_allow_partial) db.run('update devices set push_allow_partial = ? where id = ?', [next, dev.id])
         }
         if (dev.kind === 'phone' && Array.isArray(body.push_mute)) {
           // Opaque per-session tags: only shape and count are checkable here.

@@ -885,3 +885,42 @@ test('per-session push tags mute only the phone that uploaded them', async () =>
   expect(byToken('b'.repeat(64))).toEqual(['s1', 's2']) // another phone's mute list doesn't apply
   server.stop(true)
 })
+
+test('per-chat intermediate-reply settings gate partial pushes', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { db, server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const key = 'K'.repeat(43)
+  const phone = await pair('phone', 'iphone', undefined, key)
+  const shown = 'A'.repeat(22)
+  const hidden = 'B'.repeat(22)
+  await sync(phone, { after: 0, push_token: 'a'.repeat(64) })
+  // Before the phone reports, partials keep their old behavior (null allow list).
+  await sync(mac, { outbox: [{ id: 'a0', type: 'agent_reply', session_id: 's1', body: { text: 'mid' }, partial: true, notify: true, push_tags: { [key]: shown } }] })
+  expect(calls.map((c) => c.payload.session_id)).toEqual(['s1'])
+
+  await sync(phone, { after: 0, push_allow_partial: [shown] })
+  expect((db.query('select push_allow_partial from devices where name = ?').get('iphone') as any).push_allow_partial)
+    .toBe(JSON.stringify([shown]))
+  calls.length = 0
+  await sync(mac, { outbox: [
+    { id: 'a1', type: 'agent_reply', session_id: 's1', body: { text: 'mid' }, partial: true, notify: true, push_tags: { [key]: shown } },
+    { id: 'a2', type: 'agent_reply', session_id: 's2', body: { text: 'hidden mid' }, partial: true, notify: true, push_tags: { [key]: hidden } },
+    { id: 'a3', type: 'agent_reply', session_id: 's2', body: { text: 'final' }, notify: true, push_tags: { [key]: hidden } },
+  ] })
+  // Only the chat that shows intermediate replies pushes them; final replies always notify.
+  expect(calls.map((c) => c.payload.session_id)).toEqual(['s1', 's2'])
+
+  calls.length = 0
+  await sync(phone, { after: 0, push_allow_partial: [] })
+  await sync(mac, { outbox: [
+    { id: 'b1', type: 'agent_reply', session_id: 's1', body: { text: 'mid' }, partial: true, notify: true, push_tags: { [key]: shown } },
+    { id: 'b2', type: 'agent_reply', session_id: 's1', body: { text: 'final' }, notify: true, push_tags: { [key]: shown } },
+  ] })
+  expect(calls.map((c) => c.payload.session_id)).toEqual(['s1'])
+  server.stop(true)
+})
