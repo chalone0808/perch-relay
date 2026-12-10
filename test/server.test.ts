@@ -242,6 +242,27 @@ test('compact and request lifecycle events are laptop-only', async () => {
   server.stop(true)
 })
 
+test('a newer activity supersedes older undelivered activities for the same session', async () => {
+  const { db, server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(mac, { outbox: [
+    { id: 'a1', type: 'activity', session_id: 's1', body: { tool: 'Read' } },
+    { id: 'a2', type: 'activity', session_id: 's2', body: { tool: 'Bash' } },
+    { id: 'r1', type: 'agent_reply', session_id: 's1', body: { text: 'hi' } },
+    { id: 'a3', type: 'activity', session_id: 's1', body: { tool: 'Edit' } },
+  ] })
+  // a1 was superseded by a3; another session's activity and non-activity rows survive.
+  expect((await sync(phone, { after: 0 })).inbox.map((m: any) => m.id)).toEqual(['a2', 'r1', 'a3'])
+
+  // A retry of the superseded activity must not remove the newer one.
+  await sync(mac, { outbox: [{ id: 'a1', type: 'activity', session_id: 's1', body: { tool: 'Read' } }] })
+  const rows = (db.query(`select json from messages where dir = 'up' order by seq`).all() as any[])
+    .map((r) => JSON.parse(r.json).id)
+  expect(rows).toEqual(['a2', 'r1', 'a3'])
+  server.stop(true)
+})
+
 test('APNs pushes are metadata-only and respect the notify flag', async () => {
   const calls: { token: string; payload: any }[] = []
   const push: PushSender = async (token, payload) => {

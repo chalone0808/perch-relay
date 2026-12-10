@@ -59,6 +59,9 @@ const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
 const UNDELIVERED_TTL = 7 * 24 * 3600 * 1000
+// Superseded activities keep only their id until the sending machine is sure the relay acked it
+// (the ack travels back in the same response); an hour covers a lost-response retry window.
+const SUPERSEDED_TTL = 3600 * 1000
 // X25519 public key, base64url. Bodies are end-to-end encrypted between devices; the relay only
 // hands out these keys (so whoever runs it could swap them: compare fingerprints to be sure).
 const pubkey = (k: unknown) => (typeof k === 'string' && /^[A-Za-z0-9_-]{43}$/.test(k) ? k : null)
@@ -161,6 +164,7 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
     create table if not exists devices (id integer primary key, kind text, name text, token_hash text unique, last_seen text, revoked integer default 0, tenant_id text not null);
     create table if not exists codes (code_hash text primary key, kind text, expires integer, tenant_id text not null);
     create table if not exists messages (seq integer primary key autoincrement, id text, machine text, dir text, json text, tenant_id text not null, created integer, unique(tenant_id, id));
+    create table if not exists superseded (tenant_id text not null, id text not null, created integer not null, primary key (tenant_id, id));
     create table if not exists settings (k text primary key, v text);`)
   authSchema(db)
   if (!db.query(`select 1 from pragma_table_info('devices') where name = 'pubkey'`).get()) db.exec('alter table devices add column pubkey text')
@@ -254,7 +258,11 @@ export function open(path: string, opts: { owner?: string; salt?: string } = {})
   }
   db.exec(`
     create index if not exists messages_tenant_seq on messages (tenant_id, dir, seq);
-    create index if not exists messages_tenant_machine_seq on messages (tenant_id, dir, machine, seq);`)
+    create index if not exists messages_tenant_machine_seq on messages (tenant_id, dir, machine, seq);
+    -- Superseded activity cleanup looks up the same machine/session's older activity rows.
+    create index if not exists messages_up_activity
+      on messages (tenant_id, machine, json_extract(json, '$.session_id'), seq)
+      where dir = 'up' and json_extract(json, '$.type') = 'activity';`)
   // A per-pairing identity. The name stays a display label; routing, revoke and cursors index this
   // id, so a re-pair under the same name is a different device. Backfill old rows once, then
   // rewrite stored messages from names to ids.
@@ -350,6 +358,17 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
   }
   const bad = (status: number, error: string) => Response.json({ error }, { status })
   const authHandler = authRoutes(db, auth, { wake, ...authDeps })
+
+  // A superseded activity is deleted to keep the relay backlog flat, but its id is remembered
+  // briefly: a machine whose ack was lost retries the same row, and that retry must not resurrect
+  // an activity the newer one already replaced.
+  const isSuperseded = db.query('select 1 from superseded where tenant_id = ? and id = ?')
+  const deleteSupersededActivities = db.query(
+    `delete from messages where tenant_id = ? and dir = 'up' and machine = ? and seq < ?
+       and json_extract(json, '$.type') = 'activity' and json_extract(json, '$.session_id') = ?
+     returning id`,
+  )
+  const addSuperseded = db.query('insert or ignore into superseded (tenant_id, id, created) values (?, ?, ?)')
 
   const notifyPhones = (m: Msg, tenant: string) => {
     if (!push) return
@@ -519,8 +538,22 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
           if (dev.kind === 'machine') {
             if (!valid(m, UP)) continue
             const stored = { ...m, machine: dev.name, ...(modern ? { machine_id: device } : {}) }
-            const fresh = db.run(`insert or ignore into messages (id, machine, dir, json, tenant_id, created) values (?, ?, 'up', ?, ?, ?)`, [m.id, device, JSON.stringify(stored), tenant, Date.now()]).changes
+            const tombstoned = m.type === 'activity' && Boolean(isSuperseded.get(tenant, m.id))
+            const result = tombstoned
+              ? { changes: 0, lastInsertRowid: 0 }
+              : db.run(`insert or ignore into messages (id, machine, dir, json, tenant_id, created) values (?, ?, 'up', ?, ?, ?)`, [m.id, device, JSON.stringify(stored), tenant, Date.now()])
+            const fresh = result.changes
             if (fresh) {
+              // Activities are one-line progress markers. A newer tool starting means the previous
+              // one is done, so its undelivered activity is obsolete: keep only the latest per
+              // session instead of replaying a backlog to phones that were away.
+              if (m.type === 'activity' && typeof m.session_id === 'string') {
+                const stale = deleteSupersededActivities.all(
+                  tenant, device, Number(result.lastInsertRowid), m.session_id,
+                ) as { id: string }[]
+                const now = Date.now()
+                for (const row of stale) addSuperseded.run(tenant, row.id, now)
+              }
               notifyPhones(stored, tenant)
               wake(tenant, 'up')
             }
@@ -555,6 +588,7 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
           if (dev.kind === 'machine') db.run(`delete from messages where tenant_id = ? and dir = 'down' and machine = ? and seq <= ?`, [tenant, device, after])
           else db.run(`delete from messages where tenant_id = ? and dir = 'up' and seq <= (select min(acked) from devices where tenant_id = ? and kind = 'phone' and not revoked)`, [tenant, tenant])
           db.run('delete from messages where created < ?', [Date.now() - UNDELIVERED_TTL])
+          db.run('delete from superseded where created < ?', [Date.now() - SUPERSEDED_TTL])
         }
         // Both kinds start inside their own acknowledged/served window: a fresh device doesn't
         // replay the retained backlog, and a cursor from ahead of what this row was served can't
