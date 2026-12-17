@@ -327,7 +327,11 @@ phone's sync response, so the app can flag a computer that needs `perch update`.
 Older clients that send neither keep working and simply have no version shown.
 A laptop that reports protocol 6 or newer also receives `relay_protocol` in its sync response;
 it uses that to know the relay accepts the live `turn` signal. Older clients see the same
-response as before.
+response as before. Protocol 7 forwards the opt-in composer prediction controls
+(`prediction_request` / `prediction_cancel` down, `composer_prediction` up) for both the Native
+and Independent providers; phones gate on this number so an older relay is never sent a type it
+would silently drop. Independent requests carry a bounded transcript inside the encrypted body;
+the relay never inspects it.
 
 ## Push (optional, advanced)
 
