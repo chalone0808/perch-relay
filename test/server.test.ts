@@ -810,6 +810,27 @@ test('a phone can ask a laptop to update and gets the result', async () => {
   server.stop(true)
 })
 
+test('update progress checkpoints reach the phone', async () => {
+  const { server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  let r = await sync(phone, { after: 0 })
+  const phoneCursor = r.cursor
+  r = await sync(mac, { after: 0 })
+  const machineCursor = r.cursor
+  await sync(mac, {
+    after: machineCursor,
+    outbox: [
+      { id: 'p1', type: 'update_progress', session_id: null, body: { machine: 'mac', phase: 'pulling', percent: 15 } },
+      { id: 'p2', type: 'update_progress', session_id: null, body: { machine: 'mac', phase: 'ready', percent: 100 } },
+    ],
+  })
+  r = await sync(phone, { after: phoneCursor })
+  expect(r.inbox.map((m: any) => [m.id, m.type]))
+    .toEqual([['p1', 'update_progress'], ['p2', 'update_progress']])
+  server.stop(true)
+})
+
 test('terminal menu messages route in the right direction and never push', async () => {
   const calls: { token: string; payload: any }[] = []
   const push: PushSender = async (token, payload) => {
