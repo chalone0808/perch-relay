@@ -42,8 +42,10 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // 0.4.5 forwards the laptop's transient `update_progress` checkpoints to phones.
 // 0.4.6 advertises protocol 6 so the laptop knows these checkpoints are acknowledged; older
 // relays silently dropped them, which left the laptop retrying them forever.
-export const VERSION = '0.4.6'
-export const PROTOCOL = 6
+// 0.4.7 forwards opt-in composer prediction controls; protocol 7 tells phones the relay knows
+// the types, so an older relay is never sent a request it would drop without acknowledging.
+export const VERSION = '0.4.7'
+export const PROTOCOL = 7
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
@@ -57,8 +59,8 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'update_progress', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
-const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys', 'start_session', 'end_session', 'get_start_config', 'set_start_config'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'update_progress', 'composer_prediction', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
+const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys', 'start_session', 'end_session', 'get_start_config', 'set_start_config', 'prediction_request', 'prediction_cancel'])
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
 const UNDELIVERED_TTL = 7 * 24 * 3600 * 1000

@@ -831,7 +831,40 @@ test('update progress checkpoints reach the phone', async () => {
   server.stop(true)
 })
 
-test('protocol 6 acknowledges update_progress; unknown types stay unacknowledged', async () => {
+test('composer prediction controls route to the machine and the reply routes back', async () => {
+  const { server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  let r = await sync(phone, { after: 0 })
+  const phoneCursor = r.cursor
+  r = await sync(mac, { after: 0 })
+  const machineCursor = r.cursor
+
+  await sync(phone, {
+    after: phoneCursor,
+    outbox: [
+      { id: 'q1', type: 'prediction_request', machine: 'mac', session_id: 's1', body: { request_id: 'q1', source_turn_id: 't1', provider: 'native', opt_in: true } },
+      { id: 'q2', type: 'prediction_cancel', machine: 'mac', session_id: 's1', body: { request_id: 'q1' } },
+    ],
+  })
+  r = await sync(mac, { after: machineCursor })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([
+    ['q1', 'prediction_request'], ['q2', 'prediction_cancel'],
+  ])
+
+  await sync(mac, {
+    after: r.cursor,
+    outbox: [{
+      id: 'q3', type: 'composer_prediction', session_id: 's1',
+      body: { request_id: 'q1', source_turn_id: 't1', provider: 'native', status: 'completed', text: 'Next' },
+    }],
+  })
+  r = await sync(phone, { after: phoneCursor })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['q3', 'composer_prediction']])
+  server.stop(true)
+})
+
+test('protocol 6 and newer acknowledge update_progress; unknown types stay unacknowledged', async () => {
   const { server, pair, sync } = setup()
   const mac = await pair('machine', 'mac')
   const r = await sync(mac, {
@@ -843,7 +876,7 @@ test('protocol 6 acknowledges update_progress; unknown types stay unacknowledged
     ],
   })
   expect(r.acked).toEqual(['up1'])
-  expect(r.relay_protocol).toBe(6)
+  expect(r.relay_protocol).toBe(7)
   server.stop(true)
 })
 
