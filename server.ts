@@ -40,8 +40,10 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
 // 0.4.5 forwards the laptop's transient `update_progress` checkpoints to phones.
-export const VERSION = '0.4.5'
-export const PROTOCOL = 5
+// 0.4.6 advertises protocol 6 so the laptop knows these checkpoints are acknowledged; older
+// relays silently dropped them, which left the laptop retrying them forever.
+export const VERSION = '0.4.6'
+export const PROTOCOL = 6
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string

@@ -831,6 +831,22 @@ test('update progress checkpoints reach the phone', async () => {
   server.stop(true)
 })
 
+test('protocol 6 acknowledges update_progress; unknown types stay unacknowledged', async () => {
+  const { server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const r = await sync(mac, {
+    after: 0,
+    protocol: PROTOCOL,
+    outbox: [
+      { id: 'up1', type: 'update_progress', session_id: null, body: { machine: 'mac', phase: 'pulling', percent: 15 } },
+      { id: 'unknown1', type: 'not_a_message', session_id: null, body: {} },
+    ],
+  })
+  expect(r.acked).toEqual(['up1'])
+  expect(r.relay_protocol).toBe(6)
+  server.stop(true)
+})
+
 test('terminal menu messages route in the right direction and never push', async () => {
   const calls: { token: string; payload: any }[] = []
   const push: PushSender = async (token, payload) => {
