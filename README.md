@@ -333,6 +333,16 @@ and Independent providers; phones gate on this number so an older relay is never
 would silently drop. Independent requests carry a bounded transcript inside the encrypted body;
 the relay never inspects it.
 
+### Sync compression
+
+`POST /v1/sync` negotiates gzip with RFC 9110 `Accept-Encoding` (1 KiB threshold, and when
+identity is allowed a saving of both 128 bytes and 10%). Successful responses add
+`Vary: Accept-Encoding`, `Cache-Control: no-store` and `X-Perch-Sync-Upload: gzip-v1`; errors and
+406 stay identity. After a client has seen that header it may send a single-member gzip request
+body (`Content-Encoding: gzip`); uploads are authenticated before inflation, bounded to 5 MiB on
+the wire and decoded, and never acknowledged on a failed decode. Details, limits and rollback:
+`docs/sync-compression.md` in the parent repository.
+
 ## Push (optional, advanced)
 
 Push is only a notification hint. Messages remain in the mailbox and sync

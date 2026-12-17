@@ -876,7 +876,7 @@ test('protocol 6 and newer acknowledge update_progress; unknown types stay unack
     ],
   })
   expect(r.acked).toEqual(['up1'])
-  expect(r.relay_protocol).toBe(7)
+  expect(r.relay_protocol).toBe(8)
   server.stop(true)
 })
 
@@ -908,6 +908,62 @@ test('terminal menu messages route in the right direction and never push', async
   r = await sync(phone, { after: 0 })
   expect(r.inbox.map((m: any) => m.id)).toContain('t4')
   expect(calls).toEqual([]) // terminal screens are transient; no push, no preview
+  server.stop(true)
+})
+
+test('one-time draft controls route in the right direction and never push', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(phone, { after: 0, push_token: 'a'.repeat(64) })
+
+  const prepare = {
+    id: 'd1', type: 'draft_write', machine: 'mac', session_id: 's1',
+    body: { action: 'prepare', request_id: 'r1', expires_at: Date.now() + 5_000 },
+  }
+  // A phone may not forge the laptop's result type.
+  const forged = { id: 'd2', type: 'draft_result', machine: 'mac', session_id: 's1', body: {} }
+  let r = await sync(phone, { after: 0, outbox: [prepare, forged] })
+  expect(r.acked).toEqual(['d1'])
+  r = await sync(mac, { after: 0 })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['d1', 'draft_write']])
+
+  const result = {
+    id: 'd3', type: 'draft_result', session_id: 's1', notify: true,
+    body: { ref: 'r1', request_id: 'r1', status: 'applied' },
+  }
+  r = await sync(mac, { after: r.cursor, outbox: [result] })
+  expect(r.acked).toEqual(['d3'])
+  r = await sync(phone, { after: 0 })
+  expect(r.inbox.map((m: any) => m.id)).toContain('d3')
+  expect(calls).toEqual([]) // draft results never notify
+  server.stop(true)
+})
+
+test('draft controls expire from relay storage within sixty seconds', async () => {
+  const { db, server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(phone, {
+    after: 0,
+    outbox: [{
+      id: 'd1', type: 'draft_write', machine: 'mac', session_id: 's1',
+      body: { action: 'transfer', request_id: 'r1', expires_at: Date.now() + 10_000 },
+    }],
+  })
+  // Age the row past the transient TTL: it must not be served even before a sweep.
+  db.run(`update messages set created = ? where id = 'd1'`, [Date.now() - 120_000])
+  let r = await sync(mac, { after: 0 })
+  expect(r.inbox).toEqual([])
+  // The same sync sweeps it; a fresh cursor still shows nothing.
+  r = await sync(mac, { after: 0 })
+  expect(r.inbox).toEqual([])
+  expect(db.query(`select 1 from messages where id = 'd1'`).get()).toBeNull()
   server.stop(true)
 })
 
