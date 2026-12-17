@@ -39,7 +39,8 @@ import { authConfig, authRoutes, clientIp, type AuthConfig, type AuthDeps } from
 // The relay's release version and wire protocol. Bump VERSION for every release; bump PROTOCOL
 // when a phone or laptop needs a capability the previous protocol did not advertise. Old peers
 // still talk to the relay; the number lets the app gate new features (for example terminal menus).
-export const VERSION = '0.4.4'
+// 0.4.5 forwards the laptop's transient `update_progress` checkpoints to phones.
+export const VERSION = '0.4.5'
 export const PROTOCOL = 5
 
 type Msg = {
@@ -54,7 +55,7 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'presence', 'user_prompt', 'update_result', 'update_progress', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
 const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys', 'start_session', 'end_session', 'get_start_config', 'set_start_config'])
 const MAX_WAIT = 30
 // ponytail: a device offline this long loses what was waiting for it; its laptop still has the transcript.
