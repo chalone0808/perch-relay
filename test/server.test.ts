@@ -864,6 +864,50 @@ test('composer prediction controls route to the machine and the reply routes bac
   server.stop(true)
 })
 
+test('auto-approve controls route to the machine and the reply routes back', async () => {
+  const calls: { token: string; payload: any }[] = []
+  const push: PushSender = async (token, payload) => {
+    calls.push({ token, payload })
+    return { status: 200 }
+  }
+  const { server, pair, sync } = setup(push)
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  await sync(phone, { after: 0, push_token: 'a'.repeat(64) })
+
+  // The phone may set a level; the laptop may not forge the down control.
+  let r = await sync(phone, {
+    after: 0,
+    outbox: [
+      { id: 'a1', type: 'set_auto_approve', machine: 'mac', session_id: 's1', body: { level: 'safe' } },
+      { id: 'a2', type: 'auto_approve_result', machine: 'mac', session_id: 's1', body: { ref: 'a1', ok: true, level: 'safe' } },
+    ],
+  })
+  expect(r.acked).toEqual(['a1'])
+  r = await sync(mac, { after: 0, protocol: PROTOCOL })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['a1', 'set_auto_approve']])
+
+  // The laptop answers only the requesting phone; the phone may not forge an up result.
+  r = await sync(mac, {
+    after: r.cursor,
+    protocol: PROTOCOL,
+    outbox: [
+      { id: 'a3', type: 'auto_approve_result', session_id: 's1', body: { ref: 'a1', ok: true, level: 'safe' } },
+      { id: 'a4', type: 'set_auto_approve', session_id: 's1', body: { level: 'all' } },
+    ],
+  })
+  expect(r.acked).toEqual(['a3'])
+  r = await sync(phone, { after: 0 })
+  expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['a3', 'auto_approve_result']])
+  expect(calls).toEqual([]) // neither control kind pushes
+
+  // Protocol 8 laptops still sync unchanged; the relay advertises 9 so a new phone can offer it.
+  const old = await pair('machine', 'old')
+  r = await sync(old, { after: 0, protocol: 8 })
+  expect(r.relay_protocol).toBe(9)
+  server.stop(true)
+})
+
 test('protocol 6 and newer acknowledge update_progress; unknown types stay unacknowledged', async () => {
   const { server, pair, sync } = setup()
   const mac = await pair('machine', 'mac')
@@ -876,7 +920,7 @@ test('protocol 6 and newer acknowledge update_progress; unknown types stay unack
     ],
   })
   expect(r.acked).toEqual(['up1'])
-  expect(r.relay_protocol).toBe(8)
+  expect(r.relay_protocol).toBe(PROTOCOL)
   server.stop(true)
 })
 
