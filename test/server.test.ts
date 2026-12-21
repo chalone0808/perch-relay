@@ -1129,3 +1129,30 @@ test('per-chat intermediate-reply settings gate partial pushes', async () => {
   expect(calls.map((c) => c.payload.session_id)).toEqual(['s1'])
   server.stop(true)
 })
+
+test('a targeted desktop approval only notifies the selected phone', async () => {
+  const calls: string[] = []
+  const { server, pair, sync } = setup(async token => {
+    calls.push(token)
+    return { status: 200 }
+  })
+  try {
+    const mac = await pair('machine', 'mac')
+    const owner = 'P'.repeat(43)
+    const first = await pair('phone', 'one', undefined, owner)
+    const second = await pair('phone', 'two', undefined, 'Q'.repeat(43))
+    await sync(first, { push_token: 'a'.repeat(64) })
+    await sync(second, { push_token: 'b'.repeat(64) })
+    await sync(mac, { outbox: [
+      { id: 'owner', type: 'needs_attention', to: [owner], body: { request_id: 'r1' } },
+    ] })
+    expect(calls).toEqual(['a'.repeat(64)])
+    calls.length = 0
+    await sync(mac, { outbox: [
+      { id: 'cli', type: 'needs_attention', body: { request_id: 'r2' } },
+    ] })
+    expect(calls.sort()).toEqual(['a'.repeat(64), 'b'.repeat(64)])
+  } finally {
+    server.stop(true)
+  }
+})

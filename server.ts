@@ -55,7 +55,8 @@ import {
 // control it would drop without acknowledging.
 // 0.4.10 forwards per-session context usage (`session_context`); protocol 10 says the relay
 // knows the type, so a phone can gate its display on it.
-export const VERSION = '0.4.10'
+// 0.4.11 limits notifications to the same recipients as a targeted message.
+export const VERSION = '0.4.11'
 export const PROTOCOL = 10
 
 type Msg = {
@@ -410,6 +411,9 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
       push_allow_partial: string | null; pubkey: string | null
     }[]
     for (const t of tokens) {
+      // A desktop approval can belong to one phone. Other devices must not receive
+      // even a generic alert for a card they cannot open or answer.
+      if (Array.isArray(m.to) && m.to.length && (!t.pubkey || !m.to.includes(t.pubkey))) continue
       const off = JSON.parse(t.push_off || '[]') as string[]
       if (off.includes(m.type)) continue // switched off on that phone
       // The tag belongs to this phone alone; another phone's mute list cannot match it.
