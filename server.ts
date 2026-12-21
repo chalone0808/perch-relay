@@ -56,7 +56,7 @@ import {
 // 0.4.10 forwards per-session context usage (`session_context`); protocol 10 says the relay
 // knows the type, so a phone can gate its display on it.
 // 0.4.11 limits notifications to the same recipients as a targeted message.
-export const VERSION = '0.4.11'
+export const VERSION = '0.4.12'
 export const PROTOCOL = 10
 
 type Msg = {
@@ -461,10 +461,19 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
     `delete from messages where created < ? and json_extract(json, '$.type') in ('draft_write', 'draft_result')`,
     [Date.now() - TRANSIENT_TTL_MS],
   )
-  // A relay whose devices stay offline still drops stale draft controls. Unreferenced so it never
-  // keeps a short-lived process (or a test) alive.
+  // Time, not a cursor, bounds undelivered mail: a phone that is deleted or offline must not pin
+  // its backlog forever. The sync path still sweeps on an advancing cursor; this timer does it
+  // even when every remaining device is idle.
+  const sweepUndelivered = () => {
+    db.run('delete from messages where created < ?', [Date.now() - UNDELIVERED_TTL])
+    db.run('delete from superseded where created < ?', [Date.now() - SUPERSEDED_TTL])
+  }
+  // Unreferenced so they never keep a short-lived process (or a test) alive.
   const sweepTimer = setInterval(() => { try { sweepTransient() } catch {} }, TRANSIENT_TTL_MS)
   sweepTimer.unref?.()
+  // Hourly is enough for a seven-day retention rule and keeps a large mailbox off the per-minute path.
+  const undeliveredTimer = setInterval(() => { try { sweepUndelivered() } catch {} }, 3_600_000)
+  undeliveredTimer.unref?.()
 
   const MAX_SYNC_BODY = 5 * 1024 * 1024
 
@@ -630,8 +639,7 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
       db.run('update devices set acked = ? where id = ?', [after, dev.id])
       if (dev.kind === 'machine') db.run(`delete from messages where tenant_id = ? and dir = 'down' and machine = ? and seq <= ?`, [tenant, device, after])
       else db.run(`delete from messages where tenant_id = ? and dir = 'up' and seq <= (select min(acked) from devices where tenant_id = ? and kind = 'phone' and not revoked)`, [tenant, tenant])
-      db.run('delete from messages where created < ?', [Date.now() - UNDELIVERED_TTL])
-      db.run('delete from superseded where created < ?', [Date.now() - SUPERSEDED_TTL])
+      sweepUndelivered()
     }
     // Both kinds start inside their own acknowledged/served window: a fresh device doesn't
     // replay the retained backlog, and a cursor from ahead of what this row was served can't
@@ -662,6 +670,15 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
     }
     // `e2e` appears only for devices that read the newer format, so older peers see no change.
     const format = ({ e2e, ...d }: any) => (e2e >= 2 ? { ...d, e2e } : d)
+    const phoneList = () => (db.query(`select name, pubkey, e2e, device_id, phone_echo from devices where kind = 'phone' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
+      .map((p) => {
+        const out: any = format(p)
+        if (!modern) delete out.device_id
+        // The flag appears only to protocol-7 clients, which gate the echo on it: older
+        // clients and the frozen compatibility fixture keep their exact response shape.
+        if (!(Number(body.protocol) >= 7)) delete out.phone_echo
+        return out
+      })
     if (dev.kind === 'phone') {
       res.machines = (db.query(`select name, last_seen, pubkey, direct, e2e, version, protocol, device_id, client_update, session_start from devices where kind = 'machine' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
         .map((m) => {
@@ -685,16 +702,10 @@ export function app(db: Database, push?: PushSender, auth: AuthConfig = authConf
           }
           return out
         })
+      // The phone can show the account's other phones. Modern gate keeps old payloads frozen.
+      if (modern) res.phones = phoneList()
     } else {
-      res.phones = (db.query(`select name, pubkey, e2e, device_id, phone_echo from devices where kind = 'phone' and not revoked and tenant_id = ? order by name`).all(tenant) as any[])
-        .map((p) => {
-          const out: any = format(p)
-          if (!modern) delete out.device_id
-          // The flag appears only to protocol-7 clients, which gate the echo on it: older
-          // clients and the frozen compatibility fixture keep their exact response shape.
-          if (!(Number(body.protocol) >= 7)) delete out.phone_echo
-          return out
-        })
+      res.phones = phoneList()
     }
     // The upload capability is authenticated by this successful sync response, not by a
     // generic proxy header. A relay that does not send it receives identity uploads.

@@ -55,6 +55,19 @@ test('the relay id is stable across reopen and differs with a different salt', (
   c.close()
 })
 
+test('a phone sees the account phones, including itself', async () => {
+  const { server, pair, sync } = setup()
+  const me = await pair('phone', 'mine')
+  await pair('phone', 'other')
+  const r = await sync(me, { after: 0, protocol: 2 })
+  expect((r.phones ?? []).map((p: any) => p.name).sort()).toEqual(['mine', 'other'])
+  expect((r.phones ?? []).find((p: any) => p.name === 'mine')?.device_id).toBe(r.device_id)
+  // Protocol-less clients keep the frozen payload shape.
+  const frozen = await sync(me, { after: 0 })
+  expect(frozen.phones).toBeUndefined()
+  server.stop(true)
+})
+
 test('laptops report version and protocol to their phones', async () => {
   const { server, pair, sync } = setup()
   const mac = await pair('machine', 'mac')
