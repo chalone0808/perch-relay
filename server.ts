@@ -56,7 +56,7 @@ import {
 // 0.4.10 forwards per-session context usage (`session_context`); protocol 10 says the relay
 // knows the type, so a phone can gate its display on it.
 // 0.4.11 limits notifications to the same recipients as a targeted message.
-export const VERSION = '0.4.12'
+export const VERSION = '0.4.13'
 export const PROTOCOL = 10
 
 type Msg = {

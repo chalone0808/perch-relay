@@ -68,6 +68,22 @@ test('a phone sees the account phones, including itself', async () => {
   server.stop(true)
 })
 
+test('a phone unpairs another phone by exact device id, never itself', async () => {
+  const { db, server, post, pair, sync } = setup()
+  const me = await pair('phone', 'mine')
+  const other = await pair('phone', 'other')
+  // Both need a sync to mint their per-pairing device ids before they can be targeted exactly.
+  await sync(other, { after: 0, protocol: 2 })
+  const listed = await sync(me, { after: 0, protocol: 2 })
+  const byName = (name: string) => (listed.phones ?? []).find((p: any) => p.name === name)?.device_id
+  expect((await post('/v1/devices/revoke', { phone_id: byName('mine') }, me)).status).toBe(404)
+  expect((await post('/v1/devices/revoke', { phone_id: byName('other') }, me)).status).toBe(200)
+  expect((db.query(`select revoked from devices where name = 'other'`).get() as any).revoked).toBe(1)
+  const after = await sync(me, { after: 0, protocol: 2 })
+  expect((after.phones ?? []).map((p: any) => p.name)).toEqual(['mine'])
+  server.stop(true)
+})
+
 test('laptops report version and protocol to their phones', async () => {
   const { server, pair, sync } = setup()
   const mac = await pair('machine', 'mac')

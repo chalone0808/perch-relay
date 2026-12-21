@@ -12,8 +12,9 @@
 //   POST /v1/devices/link   Bearer pses_…  { token }         → { token, device_id }   a code-paired
 //                           phone becomes a signed-in one: same row/key, new pdev_ token, old dead
 //   POST /v1/pair/machine   Bearer pdev_… (a phone)          → { code, expires }
-//   POST /v1/devices/revoke Bearer <phone device token> { machine_id?, name? } → {}
-//                           (a phone unpairs a computer; the exact id wins over the name)
+//   POST /v1/devices/revoke Bearer <phone device token> { machine_id?, name?, phone_id? } → {}
+//                           (a phone unpairs a computer or another phone; exact ids win over names
+//                           and a phone can never revoke itself through this route)
 //   POST /v1/unpair         Bearer <device token>            → {}  (the device revokes itself)
 import type { Database } from 'bun:sqlite'
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto'
@@ -791,6 +792,17 @@ export function authRoutes(db: Database, cfg: AuthConfig, deps: AuthDeps = {}) {
     if (!dev) return bad(401, 'unauthorized')
     if (dev.kind !== 'phone') return bad(403, 'only phones can unpair computers')
     const b = await body(req)
+    // Another phone (a lost or replaced device) is revoked by its exact device id. Self-unpair
+    // stays on /v1/unpair so this route can never lock the caller out by accident.
+    const phoneId = typeof b?.phone_id === 'string' ? b.phone_id : null
+    if (phoneId !== null) {
+      const phone = db.query(`select id from devices where kind = 'phone' and device_id = ? and tenant_id = ? and not revoked and id != ?`)
+        .get(phoneId, dev.tenant_id, dev.id) as any
+      if (!phone) return bad(404, 'no such phone')
+      db.run('update devices set revoked = 1, push_token = null where id = ?', [phone.id])
+      deps.wake?.(dev.tenant_id)
+      return json(200, {})
+    }
     const id = typeof b?.machine_id === 'string' ? b.machine_id : null
     const name = String(b?.name ?? '').slice(0, 64)
     if (id === null && !name) return bad(400, 'name required')
