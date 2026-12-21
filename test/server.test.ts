@@ -188,6 +188,20 @@ test('laptop ↔ phone round trip with routing, dedupe and type rules', async ()
   server.stop(true)
 })
 
+test('a machine forwards per-session context usage to its phones', async () => {
+  const { server, pair, sync } = setup()
+  const mac = await pair('machine', 'mac')
+  const phone = await pair('phone', 'iphone')
+  const context = {
+    id: 'c1', type: 'session_context', session_id: 's1',
+    body: { model: 'gpt-6-luna', effort: 'high', max: 258_400, used: 45_752 },
+  }
+  expect((await sync(mac, { outbox: [context] })).acked).toEqual(['c1'])
+  const inbox = (await sync(phone, { after: 0, outbox: [] })).inbox
+  expect(inbox.map((m: any) => [m.id, m.type])).toContainEqual(['c1', 'session_context'])
+  server.stop(true)
+})
+
 test('a phone registered later does not receive the pre-registration backlog', async () => {
   const { pair, sync } = setup()
   const mac = await pair('machine', 'mac')
@@ -901,10 +915,10 @@ test('auto-approve controls route to the machine and the reply routes back', asy
   expect(r.inbox.map((m: any) => [m.id, m.type])).toEqual([['a3', 'auto_approve_result']])
   expect(calls).toEqual([]) // neither control kind pushes
 
-  // Protocol 8 laptops still sync unchanged; the relay advertises 9 so a new phone can offer it.
+  // Protocol 8 laptops still sync unchanged; the relay advertises its current protocol.
   const old = await pair('machine', 'old')
   r = await sync(old, { after: 0, protocol: 8 })
-  expect(r.relay_protocol).toBe(9)
+  expect(r.relay_protocol).toBe(10)
   server.stop(true)
 })
 

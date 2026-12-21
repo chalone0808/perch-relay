@@ -53,8 +53,10 @@ import {
 // 0.4.9 forwards per-chat approval automation (`set_auto_approve`/`auto_approve_result`);
 // protocol 9 tells phones the relay accepts the types, so an older relay is never sent a
 // control it would drop without acknowledging.
-export const VERSION = '0.4.9'
-export const PROTOCOL = 9
+// 0.4.10 forwards per-session context usage (`session_context`); protocol 10 says the relay
+// knows the type, so a phone can gate its display on it.
+export const VERSION = '0.4.10'
+export const PROTOCOL = 10
 
 type Msg = {
   id: string; type: string; session_id?: string | null; machine?: string; machine_id?: string; body?: unknown; ts?: string
@@ -68,7 +70,7 @@ type Msg = {
 }
 
 // What each side may send. Anything else is rejected: a phone can't forge agent replies, a laptop can't send prompts.
-const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'auto_approve_result', 'presence', 'user_prompt', 'update_result', 'update_progress', 'composer_prediction', 'draft_result', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
+const UP = new Set(['session_start', 'session_end', 'agent_reply', 'needs_attention', 'delivered', 'delivery_failed', 'interrupted', 'command_result', 'activity', 'task_note', 'commands', 'compact', 'request_expired', 'decision_result', 'auto_approve_result', 'session_context', 'presence', 'user_prompt', 'update_result', 'update_progress', 'composer_prediction', 'draft_result', 'terminal_screen', 'turn', 'start_session_result', 'end_session_result', 'start_config', 'start_config_result'])
 const DOWN = new Set(['prompt', 'command', 'decision', 'interrupt', 'presence', 'update', 'terminal', 'keys', 'start_session', 'end_session', 'get_start_config', 'set_start_config', 'prediction_request', 'prediction_cancel', 'draft_write', 'set_auto_approve'])
 // One-time draft transfer rows are useful only inside the phone's short deadline. The relay
 // sweeps them independently of the encrypted `expires_at` and never notifies for them.
